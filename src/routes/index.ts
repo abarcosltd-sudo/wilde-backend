@@ -1,0 +1,28 @@
+import { Router } from 'express';
+import authRoutes        from './auth.routes';
+import userRoutes        from './users.routes';
+import workRoutes        from './works.routes';
+import communityRoutes   from './community.routes';
+import aiRoutes          from './ai.routes';
+import marketRoutes      from './market.routes';
+import jobRoutes         from './jobs.routes';
+import paymentRoutes     from './payments.routes';
+import exportRoutes      from './export.routes';
+import notificationRoutes from './notifications.routes';
+
+const router = Router();
+
+router.use('/auth',          authRoutes);
+router.use('/users',         userRoutes);
+router.use('/works',         workRoutes);
+router.use('/community',     communityRoutes);
+router.use('/ai',            aiRoutes);
+router.use('/market',        marketRoutes);
+router.use('/jobs',          jobRoutes);
+router.use('/payments',      paymentRoutes);
+router.use('/export',        exportRoutes);
+router.use('/notifications', notificationRoutes);
+
+router.get('/health', (_req, res) => res.json({ status: 'ok', app: 'WILDE API' }));
+
+export default router;
