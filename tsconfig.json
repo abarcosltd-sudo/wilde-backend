@@ -1,5 +1,19 @@
 {
+  // `tsc` resolves the `@/*` alias at compile time and `tsc-alias` rewrites it
+  // in the build output, but `ts-node` does neither — without this, `npm run
+  // dev` crashes on the first aliased import. Declared here rather than in the
+  // dev script so every ts-node entry point (including one-off scripts) gets it.
+  "ts-node": {
+    "require": ["tsconfig-paths/register"],
+    // ts-node compiles file-by-file as they are required and otherwise ignores
+    // `include`, so the ambient declaration in `src/types/html-pdf-node.d.ts`
+    // never loads and `pdf.service.ts` fails to compile under `npm run dev`
+    // even though `tsc` is happy.
+    "files": true
+  },
   "compilerOptions": {
+    // Required by tsconfig-paths, which cannot resolve `paths` without it.
+    "baseUrl": ".",
     "target": "ES2020",
     "module": "commonjs",
     "lib": [

@@ -11,7 +11,9 @@ npm run dev             # local dev (nodemon + ts-node)
 npm run build && npm start   # production
 ```
 
-Set `FRONTEND_URL` in `.env` to wherever the WILDE frontend is hosted, so CORS allows it. The frontend lives in its own repo: https://github.com/<your-org>/wilde-frontend
+Set `FRONTEND_URLS` in `.env` to a comma-separated list of the origins the frontend is served from, so CORS allows them. The Capacitor native origins (`capacitor://localhost`, `https://localhost`) and — outside production — the Vite dev server are allowed automatically. The frontend lives in its own repo: https://github.com/<your-org>/wilde-frontend
+
+Firebase Admin credentials are **required to boot in production**: without them every authenticated route would fail, so `initFirebase()` throws rather than starting a server that cannot work. Outside production it warns and continues, which is what lets the test suite run without a service account.
 
 ## Structure
 
@@ -41,6 +43,7 @@ src/
 | Community | GET/POST | /api/posts |
 | Groups | GET/POST | /api/groups |
 | AI | POST | /api/ai/generate |
+| AI | GET | /api/ai/prompts |
 | Export | POST | /api/export |
 | Marketplace | GET/POST | /api/market/listings |
 | Jobs | GET/POST | /api/jobs |
