@@ -5,7 +5,7 @@ export interface FirestoreWork {
   type: string;
   status: 'draft' | 'published' | 'archived';
   content?: string;
-  isPremium: boolean;
+  /** Above zero means listed for sale and paywalled; absent or zero is free. */
   price?: number;
   currency?: 'NGN' | 'USD';
   viewCount: number;

@@ -47,5 +47,32 @@ src/
 | Export | POST | /api/export |
 | Marketplace | GET/POST | /api/market/listings |
 | Jobs | GET/POST | /api/jobs |
+| Payments | GET | /api/payments/pricing/premium |
 | Payments | POST | /api/payments/initiate |
 | Payments | GET | /api/payments/verify/:ref |
+| Payments | POST | /api/payments/webhook/paystack |
+| Payments | POST | /api/payments/webhook/flutterwave |
+
+## Payments
+
+Prices are resolved server-side from the Work / listing document or from
+`PREMIUM_PRICE_NGN`; the client sends only what it is buying. `POST
+/api/payments/initiate` creates the pending Order and returns a provider
+checkout URL.
+
+The **webhook is the authoritative settlement path** — it arrives whether or not
+the buyer returns to the app. `GET /verify/:ref` runs the same idempotent
+fulfilment so the buyer sees a result immediately; whichever lands second is a
+no-op.
+
+Both webhook routes are unauthenticated and gated on the request signature
+instead, so they must be registered with the providers and reachable publicly:
+
+- **Paystack** — signs with your secret key (HMAC-SHA512). Set the webhook URL in
+  Dashboard → Settings → API Keys & Webhooks.
+- **Flutterwave** — does not sign; it echoes a fixed secret in the `verif-hash`
+  header. Set the same value in their dashboard and in `FLUTTERWAVE_WEBHOOK_HASH`,
+  or its webhooks are rejected.
+
+Verify locally with a tunnel (`ngrok http 4000`) pointed at
+`/api/payments/webhook/<provider>`.

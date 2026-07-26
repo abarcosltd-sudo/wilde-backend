@@ -1,11 +1,33 @@
 import { z } from 'zod';
 
+/** What is being bought. The price of each is resolved server-side. */
+export const PURCHASE_KINDS = ['work', 'listing', 'premium'] as const;
+export type PurchaseKind = (typeof PURCHASE_KINDS)[number];
+
+/**
+ * `stripe` was previously accepted here with no service behind it, so choosing
+ * it produced a 500. Add it back only alongside an implementation.
+ */
+export const PAYMENT_PROVIDERS = ['paystack', 'flutterwave'] as const;
+export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
+
+export const CURRENCIES = ['NGN', 'USD'] as const;
+export type Currency = (typeof CURRENCIES)[number];
+
+/**
+ * Deliberately carries no `amount` and no `email`.
+ *
+ * The old schema took both from the caller, so anyone could post `amount: 1`
+ * against a ₦5,000 work. The price is now read from the Work / listing
+ * document, and the email from the verified Firebase token.
+ */
 export const initiatePaymentSchema = z.object({
-  orderId:  z.string().min(1),
-  amount:   z.number().min(100),
-  email:    z.string().email(),
-  currency: z.enum(['NGN', 'USD']).default('NGN'),
-  provider: z.enum(['paystack', 'flutterwave', 'stripe']).default('paystack'),
-});
+  kind:     z.enum(PURCHASE_KINDS),
+  targetId: z.string().trim().min(1).optional(),
+  provider: z.enum(PAYMENT_PROVIDERS).default('paystack'),
+}).refine(
+  input => input.kind === 'premium' || !!input.targetId,
+  { message: 'targetId is required when buying a work or a listing', path: ['targetId'] },
+);
 
 export type InitiatePaymentInput = z.infer<typeof initiatePaymentSchema>;

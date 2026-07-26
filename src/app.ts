@@ -50,10 +50,24 @@ app.use(cors({
     callback(new AppError(`Origin ${origin} is not allowed by CORS`, 403, 'CORS_DENIED'));
   },
 }));
+/**
+ * Provider webhooks are signed over the exact bytes sent. Parsing to JSON and
+ * re-serialising changes key order and whitespace, so the HMAC would never
+ * match — this must stay ahead of `express.json()`.
+ */
+app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
+
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan('combined'));
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 200,
+  // Webhooks arrive from a handful of provider IPs and retry on failure, so the
+  // per-IP budget is the wrong tool: throttling them loses settled payments.
+  // They are rate-limited by the provider and gated on a signature instead.
+  skip: (req) => req.path.startsWith('/api/payments/webhook'),
+}));
 
 app.use('/api', router);
 app.use(notFoundHandler);

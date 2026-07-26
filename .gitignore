@@ -1,1 +1,10 @@
 node_modules
+dist
+
+# Real credentials — Firebase service account, provider secret keys.
+# `.env.example` is the committed template.
+.env
+.env.*
+!.env.example
+
+*.log
