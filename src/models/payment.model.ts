@@ -11,6 +11,9 @@ export type PurchaseKind = (typeof PURCHASE_KINDS)[number];
 export const PAYMENT_PROVIDERS = ['paystack', 'flutterwave'] as const;
 export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
 
+export const PREMIUM_PLANS = ['monthly', 'yearly'] as const;
+export type PremiumPlan = (typeof PREMIUM_PLANS)[number];
+
 export const CURRENCIES = ['NGN', 'USD'] as const;
 export type Currency = (typeof CURRENCIES)[number];
 
@@ -25,9 +28,14 @@ export const initiatePaymentSchema = z.object({
   kind:     z.enum(PURCHASE_KINDS),
   targetId: z.string().trim().min(1).optional(),
   provider: z.enum(PAYMENT_PROVIDERS).default('paystack'),
+  /** Premium only. Required rather than defaulted: it decides what is charged. */
+  plan:     z.enum(PREMIUM_PLANS).optional(),
 }).refine(
   input => input.kind === 'premium' || !!input.targetId,
   { message: 'targetId is required when buying a work or a listing', path: ['targetId'] },
+).refine(
+  input => input.kind !== 'premium' || !!input.plan,
+  { message: 'plan must be monthly or yearly when buying Premium', path: ['plan'] },
 );
 
 export type InitiatePaymentInput = z.infer<typeof initiatePaymentSchema>;

@@ -1,7 +1,11 @@
 import request from 'supertest';
 import app from '../../src/app';
-import { buildSystemPrompt } from '../../src/services/ai/prompt.templates';
-import { generatePromptSchema, listPromptsSchema } from '../../src/models/ai.model';
+import {
+  buildSystemPrompt, buildUserMessage, keepThreeOptions,
+} from '../../src/services/ai/prompt.templates';
+import {
+  generatePromptSchema, listPromptsSchema, MAX_EXCERPT_CHARS,
+} from '../../src/models/ai.model';
 
 describe('AI API', () => {
   it('POST /api/ai/generate requires auth', async () => {
@@ -77,8 +81,53 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('Respond directly to what the user asked for');
   });
 
-  it('asks for a visual brief for artwork, not prose', () => {
-    expect(buildSystemPrompt('artwork', 'Mood')).toContain('visual brief');
-    expect(buildSystemPrompt('short_story', 'Story')).not.toContain('visual brief');
+  it('asks for artwork directions, not story ones', () => {
+    expect(buildSystemPrompt('artwork', 'Mood')).toContain('sketching exercise');
+    expect(buildSystemPrompt('short_story', 'Story')).not.toContain('sketching exercise');
+  });
+
+  it('never asks the model to write the work', () => {
+    for (const mode of ['muse', 'spark'] as const) {
+      expect(buildSystemPrompt('long_work', 'Character', mode)).toContain('not a ghostwriter');
+      expect(buildSystemPrompt('long_work', 'Character', mode)).toContain('Do not write any of the work itself');
+    }
+  });
+
+  it('asks for three single lines only for "Next line" in The Spark', () => {
+    expect(buildSystemPrompt('poetry', 'Next line', 'spark')).toContain('exactly three options');
+    expect(buildSystemPrompt('poetry', 'Description', 'spark')).not.toContain('exactly three options');
+  });
+});
+
+describe('The Spark', () => {
+  const spark = {
+    workType: 'short_story', mode: 'spark', topic: 'Next line', excerpt: 'The tide went out.',
+  };
+
+  it('needs no note, only something written', () => {
+    expect(generatePromptSchema.safeParse(spark).success).toBe(true);
+    expect(generatePromptSchema.safeParse({ ...spark, excerpt: '  ' }).success).toBe(false);
+  });
+
+  it('caps how much writing is sent', () => {
+    const long = 'x'.repeat(MAX_EXCERPT_CHARS + 1);
+    expect(generatePromptSchema.safeParse({ ...spark, excerpt: long }).success).toBe(false);
+  });
+
+  it('is not offered for artwork', () => {
+    expect(generatePromptSchema.safeParse({ ...spark, workType: 'artwork' }).success).toBe(false);
+  });
+
+  it('sends the writing, and the note when there is one', () => {
+    const message = buildUserMessage(generatePromptSchema.parse({ ...spark, prompt: 'the ending' }));
+    expect(message).toContain('<writing>\nThe tide went out.\n</writing>');
+    expect(message).toContain('What I am stuck on: the ending');
+    expect(buildUserMessage(generatePromptSchema.parse(spark))).not.toContain('stuck on');
+  });
+
+  it('holds next-line options to three, dropping any preamble', () => {
+    expect(keepThreeOptions('Here you go:\n\n1. One.\n2. Two.\n3. Three.\nHope that helps!'))
+      .toBe('1. One.\n2. Two.\n3. Three.');
+    expect(keepThreeOptions('One.\nTwo.\nThree.\nFour.')).toBe('One.\nTwo.\nThree.');
   });
 });

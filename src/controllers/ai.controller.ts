@@ -5,35 +5,34 @@ import { generateCreativePrompt } from '@/services/ai/openai.service';
 import { GeneratePromptInput, listPromptsSchema } from '@/models/ai.model';
 import { adminDb } from '@/config/firebase';
 import { createDoc, Collections } from '@/services/firebase/firestore.service';
+import { withIsoDates } from '@/utils/serialize';
 import { sendSuccess } from '@/utils/response';
-
-/**
- * Firestore hands back `Timestamp` objects, which JSON-serialise to
- * `{_seconds, _nanoseconds}` — the frontend types `createdAt` as an ISO string
- * and passes it straight to `new Date(...)`. The frontend normalises this at
- * its own Firestore read boundary, but responses from this API bypass that, so
- * the conversion has to happen here too.
- */
-const toIso = (value: unknown) =>
-  value && typeof (value as { toDate?: () => Date }).toDate === 'function'
-    ? (value as { toDate: () => Date }).toDate().toISOString()
-    : null;
+import { reservePrompt } from '@/services/premium/promptQuota';
 
 export const generatePrompt = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     // Already parsed and narrowed by `validate(generatePromptSchema)`.
-    const { workType, topic, prompt } = req.body as GeneratePromptInput;
+    const input = req.body as GeneratePromptInput;
+    const { workType, mode, topic, prompt } = input;
 
-    const output = await generateCreativePrompt({ workType, topic, prompt });
+    // Free accounts have a daily allowance; a failed generation does not use it.
+    const release = await reservePrompt(req.uid!);
+    let output: string;
+    try {
+      output = await generateCreativePrompt(input);
+    } catch (err) {
+      await release().catch(() => {});
+      throw err;
+    }
 
     // Written server-side so the record can't drift from what the model
     // actually returned. `topic` is persisted now — the old version dropped it,
     // leaving history entries that couldn't say what they were asked for.
-    const id = await createDoc(Collections.PROMPTS, {
-      userId: req.uid, workType, topic, prompt, output,
-    });
+    // The excerpt is left out on purpose: it is a copy of unpublished writing.
+    const record = { workType, mode, topic, prompt, output };
+    const id = await createDoc(Collections.PROMPTS, { userId: req.uid, ...record });
 
-    sendSuccess(res, { id, workType, topic, prompt, output }, 201);
+    sendSuccess(res, { id, ...record }, 201);
   } catch (err) { next(err); }
 };
 
@@ -53,9 +52,6 @@ export const listPrompts = async (req: AuthRequest, res: Response, next: NextFun
 
     const snap = await query.orderBy('createdAt', 'desc').limit(limit).get();
 
-    sendSuccess(res, snap.docs.map(doc => {
-      const { createdAt, updatedAt, ...rest } = doc.data();
-      return { id: doc.id, ...rest, createdAt: toIso(createdAt), updatedAt: toIso(updatedAt) };
-    }));
+    sendSuccess(res, snap.docs.map(doc => ({ id: doc.id, ...withIsoDates(doc.data()) })));
   } catch (err) { next(err); }
 };

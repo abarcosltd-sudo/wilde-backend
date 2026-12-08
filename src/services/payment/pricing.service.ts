@@ -1,7 +1,8 @@
 import { adminDb } from '@/config/firebase';
 import { Collections } from '@/services/firebase/firestore.service';
 import { AppError } from '@/middleware/errorHandler';
-import { Currency, PurchaseKind } from '@/models/payment.model';
+import { Currency, PremiumPlan, PREMIUM_PLANS, PurchaseKind } from '@/models/payment.model';
+import { hasLifetimePremium } from '@/services/premium/premium';
 
 /**
  * Stands in for the seller on a premium subscription, which is bought from the
@@ -11,7 +12,10 @@ import { Currency, PurchaseKind } from '@/models/payment.model';
  */
 export const PLATFORM_SELLER_ID = 'platform';
 
-const DEFAULT_PREMIUM_PRICE_NGN = 2999;
+const PREMIUM_PRICES: Record<PremiumPlan, { env: string; fallback: number }> = {
+  monthly: { env: 'PREMIUM_MONTHLY_PRICE_NGN', fallback: 10_000 },
+  yearly:  { env: 'PREMIUM_YEARLY_PRICE_NGN',  fallback: 99_000 },
+};
 
 /**
  * Smallest amount the providers will charge. Mirrors `MIN_PRICE` in the
@@ -21,11 +25,47 @@ const DEFAULT_PREMIUM_PRICE_NGN = 2999;
 const MIN_PRICE: Record<Currency, number> = { NGN: 100, USD: 1 };
 
 const assertChargeable = (amount: number, currency: Currency) => {
+  // `NaN` loses every comparison, so a corrupt `price` field would slip past a
+  // bare `< minimum` check and reach the provider as `NaN`. Checked explicitly
+  // rather than relying on the ordering of the guards above.
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new AppError('This has no valid price set', 422, 'INVALID_PRICE');
+  }
   if (amount < MIN_PRICE[currency]) {
     throw new AppError(
       `This is priced below the ${MIN_PRICE[currency]} ${currency} minimum a card payment allows`,
       422, 'BELOW_MINIMUM',
     );
+  }
+};
+
+/**
+ * The one place a Premium price is read, so the quoted price and the charged
+ * price cannot drift apart.
+ */
+export const premiumPrice = (plan: PremiumPlan): number => {
+  const { env, fallback } = PREMIUM_PRICES[plan];
+  const amount = Number(process.env[env] ?? fallback);
+  // A bad env var is the operator's fault, not the buyer's, so it answers 503
+  // rather than the 422 `assertChargeable` raises for a mispriced work.
+  if (!Number.isFinite(amount)) {
+    throw new AppError('Premium pricing is misconfigured on this server', 503, 'PRICING_MISCONFIGURED');
+  }
+  assertChargeable(amount, 'NGN');
+  return amount;
+};
+
+export const premiumPlans = () =>
+  PREMIUM_PLANS.map(id => ({ id, amount: premiumPrice(id) }));
+
+/**
+ * Someone on a plan may pay again, which extends it. Someone who bought the old
+ * one-off Premium has it for good, so a payment would buy them nothing.
+ */
+const assertCanBuyPremium = async (buyerId: string) => {
+  const snap = await adminDb().collection(Collections.USERS).doc(buyerId).get();
+  if (snap.exists && hasLifetimePremium(snap.data())) {
+    throw new AppError('You already have Premium for good', 409, 'ALREADY_PREMIUM');
   }
 };
 
@@ -37,6 +77,8 @@ export interface ResolvedPurchase {
   currency: Currency;
   sellerId: string;
   description: string;
+  /** Set on Premium purchases only. */
+  plan?: PremiumPlan;
 }
 
 /**
@@ -47,15 +89,21 @@ export const resolvePurchase = async (
   kind: PurchaseKind,
   targetId: string | undefined,
   buyerId: string,
+  plan?: PremiumPlan,
 ): Promise<ResolvedPurchase> => {
   if (kind === 'premium') {
+    // Guaranteed by the schema's refine, restated for the type narrowing.
+    if (!plan) throw new AppError('plan is required', 422);
+    await assertCanBuyPremium(buyerId);
+
     return {
       kind,
       targetId: null,
-      amount: Number(process.env.PREMIUM_PRICE_NGN ?? DEFAULT_PREMIUM_PRICE_NGN),
+      amount: premiumPrice(plan),
       currency: 'NGN',
       sellerId: PLATFORM_SELLER_ID,
-      description: 'WILDE Premium',
+      description: `WILDE Premium (${plan})`,
+      plan,
     };
   }
 

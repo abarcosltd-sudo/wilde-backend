@@ -3,11 +3,14 @@ import { adminDb } from '@/config/firebase';
 import { Collections } from '@/services/firebase/firestore.service';
 import { logger } from '@/config/logger';
 import { PLATFORM_SELLER_ID } from './pricing.service';
+import { extendPremium } from '@/services/premium/premium';
+import { PremiumPlan } from '@/models/payment.model';
 import { ProviderTransaction } from './paystack.service';
 
 export interface FulfilmentResult {
   orderId: string;
-  status: 'completed' | 'cancelled' | 'disputed' | 'pending';
+  /** `active` is a paid service order the seller still owes work on. */
+  status: 'completed' | 'active' | 'cancelled' | 'disputed' | 'pending';
   /** True when the order was already settled — the caller did no work. */
   alreadyFulfilled: boolean;
   kind: string;
@@ -52,8 +55,12 @@ export const fulfilOrder = async (
 
     const base = { orderId: orderRef.id, kind: order.kind as string, workId: order.workId as string | undefined };
 
-    if (order.status === 'completed') {
-      return { ...base, status: 'completed' as const, alreadyFulfilled: true };
+    // `active` counts as settled here: a service order that has been paid for is
+    // finished as far as payment goes. Without it, a webhook arriving after the
+    // buyer's own verify call would fall through and increment the seller's
+    // revenue a second time.
+    if (order.status === 'completed' || order.status === 'active') {
+      return { ...base, status: order.status as 'completed' | 'active', alreadyFulfilled: true };
     }
 
     // Still in flight — a bank transfer awaiting confirmation, say. Leave the
@@ -85,17 +92,42 @@ export const fulfilOrder = async (
       return { ...base, status: 'disputed' as const, alreadyFulfilled: false };
     }
 
+    /**
+     * A work unlocks and premium applies the instant the money lands, so those
+     * orders are finished. A service has only been *paid for* — the seller still
+     * owes the work — so it enters `active` and is completed by either party on
+     * delivery (`PATCH /api/orders/:id/complete`).
+     */
+    const settled = order.kind === 'listing' ? 'active' as const : 'completed' as const;
+
+    // Read before any write: Firestore transactions reject a read that follows
+    // one. Needed to add the new period on to whatever is still unused.
+    const buyerRef = order.kind === 'premium'
+      ? db.collection(Collections.USERS).doc(order.buyerId)
+      : null;
+    const buyer = buyerRef ? (await t.get(buyerRef)).data() : undefined;
+
     t.update(orderRef, {
-      status: 'completed',
+      status: settled,
       paidAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    if (order.kind === 'premium') {
+    if (buyerRef) {
+      const plan = order.plan as PremiumPlan | undefined;
+      // No plan means a checkout started before plans existed, when Premium was
+      // sold as a one-off with no expiry. It is honoured as sold.
+      const grant = plan
+        ? {
+            premiumPlan:  plan,
+            premiumUntil: admin.firestore.Timestamp.fromDate(extendPremium(buyer, plan)),
+          }
+        : { isPremium: true };
+
       // `set` with merge rather than `update`: a Users document that somehow
       // went missing should not strand a payment that already succeeded.
-      t.set(db.collection(Collections.USERS).doc(order.buyerId), {
-        isPremium: true,
+      t.set(buyerRef, {
+        ...grant,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       }, { merge: true });
     } else if (order.sellerId && order.sellerId !== PLATFORM_SELLER_ID) {
@@ -107,14 +139,16 @@ export const fulfilOrder = async (
       }, { merge: true });
     }
 
-    return { ...base, status: 'completed' as const, alreadyFulfilled: false };
+    return { ...base, status: settled, alreadyFulfilled: false };
   });
 
   // Outside the transaction: these are reporting, and must not be retried or
   // rolled back with it.
   if (!result.alreadyFulfilled && result.status !== 'pending') {
     await recordPaymentOutcome(reference, result.status, tx);
-    if (result.status === 'completed') await notifySeller(orderDoc.data(), result);
+    if (result.status === 'completed' || result.status === 'active') {
+      await notifySeller(orderDoc.data(), result);
+    }
   }
 
   return result;
@@ -144,10 +178,15 @@ const notifySeller = async (order: admin.firestore.DocumentData, result: Fulfilm
   if (!order.sellerId || order.sellerId === PLATFORM_SELLER_ID) return;
 
   try {
+    // A service order asks the seller for something; a work sale does not.
+    const isService = order.kind === 'listing';
+
     await adminDb().collection(Collections.NOTIFICATIONS).add({
       userId: order.sellerId,
-      icon: '💰',
-      message: `You made a sale: ${order.description ?? 'a purchase'}`,
+      icon: isService ? '📦' : '💰',
+      message: isService
+        ? `New order: ${order.description ?? 'a service'} — mark it delivered when it's done`
+        : `You made a sale: ${order.description ?? 'a purchase'}`,
       read: false,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),

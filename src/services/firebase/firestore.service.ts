@@ -18,6 +18,7 @@ export const Collections = {
   PAYMENTS:             'Payments',
   JOBS:                 'Jobs',
   NOTIFICATIONS:        'Notifications',
+  PROMPT_USAGE:         'PromptUsage',
 } as const;
 
 export const getDoc = async <T>(col: string, id: string): Promise<T | null> => {
