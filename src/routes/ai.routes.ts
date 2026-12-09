@@ -5,6 +5,7 @@ import { requireAuth, AuthRequest } from '@/middleware/authMiddleware';
 import { validate } from '@/middleware/validate';
 import { AppError } from '@/middleware/errorHandler';
 import { generatePromptSchema } from '@/models/ai.model';
+import { promptsPerHour } from '@/services/premium/premium';
 
 const router = Router();
 
@@ -18,7 +19,7 @@ const router = Router();
  */
 const aiRateLimit = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: Number(process.env.AI_RATE_LIMIT_PER_HOUR ?? 30),
+  max: promptsPerHour(),
   keyGenerator: (req) => (req as AuthRequest).uid ?? 'anonymous',
   handler: (_req, _res, next) =>
     next(new AppError('Hourly AI limit reached — try again later', 429, 'AI_QUOTA')),

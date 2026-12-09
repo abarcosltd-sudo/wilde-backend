@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
-import { buildSystemPrompt } from './prompt.templates';
-import { GeneratePromptInput } from '@/models/ai.model';
+import { buildSystemPrompt, buildUserMessage, keepThreeOptions } from './prompt.templates';
+import { GeneratePromptInput, NEXT_LINE } from '@/models/ai.model';
 import { AppError } from '@/middleware/errorHandler';
 import { logger } from '@/config/logger';
 
@@ -57,16 +57,19 @@ const toAppError = (err: unknown): AppError => {
 };
 
 export const generateCreativePrompt = async (
-  { workType, topic, prompt }: GeneratePromptInput
+  input: GeneratePromptInput
 ): Promise<string> => {
+  const { workType, topic, mode } = input;
+  const isNextLine = mode === 'spark' && topic === NEXT_LINE;
   try {
     const completion = await getClient().chat.completions.create({
       model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
       messages: [
-        { role: 'system', content: buildSystemPrompt(workType, topic) },
-        { role: 'user',   content: prompt },
+        { role: 'system', content: buildSystemPrompt(workType, topic, mode) },
+        { role: 'user',   content: buildUserMessage(input) },
       ],
-      max_tokens: 300,
+      // Three single lines need far less, and a tight cap stops it running on.
+      max_tokens: isNextLine ? 160 : 300,
       temperature: 0.85,
     });
 
@@ -76,7 +79,7 @@ export const generateCreativePrompt = async (
     if (!output) {
       throw new AppError('The AI returned an empty response — try again', 502, 'AI_EMPTY');
     }
-    return output;
+    return isNextLine ? keepThreeOptions(output) : output;
   } catch (err) {
     throw toAppError(err);
   }

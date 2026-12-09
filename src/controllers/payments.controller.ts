@@ -7,7 +7,10 @@ import { logger } from '@/config/logger';
 import { adminAuth, adminDb } from '@/config/firebase';
 import { Collections } from '@/services/firebase/firestore.service';
 import { InitiatePaymentInput, PaymentProvider } from '@/models/payment.model';
-import { resolvePurchase } from '@/services/payment/pricing.service';
+import { premiumPlans, resolvePurchase } from '@/services/payment/pricing.service';
+import {
+  FREE_PROMPTS_PER_DAY, FREE_WORDS_PER_WORK, premiumLimitsEnabled, promptsPerHour,
+} from '@/services/premium/premium';
 import * as paystack from '@/services/payment/paystack.service';
 import * as flutterwave from '@/services/payment/flutterwave.service';
 import { fulfilOrder } from '@/services/payment/fulfilment.service';
@@ -33,7 +36,7 @@ const verifyWithProvider = (provider: PaymentProvider, reference: string) =>
  */
 export const initiatePayment = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { kind, targetId, provider } = req.body as InitiatePaymentInput;
+    const { kind, targetId, provider, plan } = req.body as InitiatePaymentInput;
     const buyerId = req.uid!;
 
     // From the verified token, never from the request body.
@@ -42,7 +45,7 @@ export const initiatePayment = async (req: AuthRequest, res: Response, next: Nex
       throw new AppError('Your account has no email address to bill', 422, 'NO_EMAIL');
     }
 
-    const purchase = await resolvePurchase(kind, targetId, buyerId);
+    const purchase = await resolvePurchase(kind, targetId, buyerId, plan);
     const reference = `wilde_${crypto.randomUUID()}`;
 
     const orderRef = await adminDb().collection(Collections.ORDERS).add({
@@ -51,6 +54,7 @@ export const initiatePayment = async (req: AuthRequest, res: Response, next: Nex
       kind:        purchase.kind,
       workId:      purchase.kind === 'work'    ? purchase.targetId : null,
       listingId:   purchase.kind === 'listing' ? purchase.targetId : null,
+      plan:        purchase.plan ?? null,
       amount:      purchase.amount,
       currency:    purchase.currency,
       description: purchase.description,
@@ -100,17 +104,21 @@ export const initiatePayment = async (req: AuthRequest, res: Response, next: Nex
 };
 
 /**
- * Lets the app show what premium costs before sending anyone to checkout.
- * Goes through `resolvePurchase` rather than reading the env var directly, so
- * the quoted price and the charged price cannot drift apart.
+ * What Premium costs and what free accounts get, so the app never hardcodes
+ * either. Answers everyone, Premium or not: the app needs the limits to apply
+ * them, and members need the prices to renew.
  */
-export const getPremiumPricing = async (req: AuthRequest, res: Response, next: NextFunction) => {
+export const getPremiumPricing = async (_req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const purchase = await resolvePurchase('premium', undefined, req.uid!);
     sendSuccess(res, {
-      amount: purchase.amount,
-      currency: purchase.currency,
-      description: purchase.description,
+      currency: 'NGN',
+      plans: premiumPlans(),
+      limits: {
+        enabled: premiumLimitsEnabled(),
+        freeWordsPerWork: FREE_WORDS_PER_WORK,
+        freePromptsPerDay: FREE_PROMPTS_PER_DAY,
+        promptsPerHour: promptsPerHour(),
+      },
     });
   } catch (err) { next(err); }
 };

@@ -88,16 +88,20 @@ describe('initiatePaymentSchema', () => {
   });
 
   it('does not require targetId for premium', () => {
-    expect(initiatePaymentSchema.safeParse({ kind: 'premium' }).success).toBe(true);
+    expect(initiatePaymentSchema.safeParse({ kind: 'premium', plan: 'monthly' }).success).toBe(true);
+  });
+
+  it('requires a plan for premium', () => {
+    expect(initiatePaymentSchema.safeParse({ kind: 'premium' }).success).toBe(false);
   });
 
   it('defaults the provider to paystack', () => {
-    expect(initiatePaymentSchema.parse({ kind: 'premium' }).provider).toBe('paystack');
+    expect(initiatePaymentSchema.parse({ kind: 'premium', plan: 'yearly' }).provider).toBe('paystack');
   });
 
   // Was accepted before with no service behind it, so picking it produced a 500.
   it('rejects stripe, which has no implementation', () => {
-    expect(initiatePaymentSchema.safeParse({ kind: 'premium', provider: 'stripe' }).success).toBe(false);
+    expect(initiatePaymentSchema.safeParse({ kind: 'premium', plan: 'monthly', provider: 'stripe' }).success).toBe(false);
   });
 });
 
