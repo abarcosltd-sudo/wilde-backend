@@ -8,8 +8,12 @@ export type PurchaseKind = (typeof PURCHASE_KINDS)[number];
  * `stripe` was previously accepted here with no service behind it, so choosing
  * it produced a 500. Add it back only alongside an implementation.
  */
-export const PAYMENT_PROVIDERS = ['paystack', 'flutterwave'] as const;
+export const PAYMENT_PROVIDERS = ['paystack', 'flutterwave', 'test'] as const;
 export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
+
+/** What a `test` payment should do. Only listed tester accounts can use it. */
+export const TEST_OUTCOMES = ['success', 'declined', 'pending'] as const;
+export type TestOutcome = (typeof TEST_OUTCOMES)[number];
 
 export const PREMIUM_PLANS = ['monthly', 'yearly'] as const;
 export type PremiumPlan = (typeof PREMIUM_PLANS)[number];
@@ -30,6 +34,8 @@ export const initiatePaymentSchema = z.object({
   provider: z.enum(PAYMENT_PROVIDERS).default('paystack'),
   /** Premium only. Required rather than defaulted: it decides what is charged. */
   plan:     z.enum(PREMIUM_PLANS).optional(),
+  /** Ignored unless the provider is `test`. */
+  testOutcome: z.enum(TEST_OUTCOMES).optional(),
 }).refine(
   input => input.kind === 'premium' || !!input.targetId,
   { message: 'targetId is required when buying a work or a listing', path: ['targetId'] },

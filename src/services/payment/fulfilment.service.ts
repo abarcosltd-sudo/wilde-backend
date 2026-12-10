@@ -130,7 +130,7 @@ export const fulfilOrder = async (
         ...grant,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       }, { merge: true });
-    } else if (order.sellerId && order.sellerId !== PLATFORM_SELLER_ID) {
+    } else if (!order.isTest && order.sellerId && order.sellerId !== PLATFORM_SELLER_ID) {
       // `totalSales` renders through `formatCurrency` on the profile dashboard,
       // so it is a running revenue total, not a count of sales.
       t.set(db.collection(Collections.USERS).doc(order.sellerId), {
@@ -146,7 +146,8 @@ export const fulfilOrder = async (
   // rolled back with it.
   if (!result.alreadyFulfilled && result.status !== 'pending') {
     await recordPaymentOutcome(reference, result.status, tx);
-    if (result.status === 'completed' || result.status === 'active') {
+    // No "you made a sale" for a test payment: the seller earned nothing.
+    if (!orderDoc.data().isTest && (result.status === 'completed' || result.status === 'active')) {
       await notifySeller(orderDoc.data(), result);
     }
   }
