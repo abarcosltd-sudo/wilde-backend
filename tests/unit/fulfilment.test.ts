@@ -210,3 +210,15 @@ describe('fulfilOrder — unhappy transactions', () => {
     expect(db.updates).toHaveLength(0);
   });
 });
+
+describe('fulfilOrder — test payments', () => {
+  it('grants the purchase but pays the seller nothing and sends no sale notice', async () => {
+    const db = useDb(order({ isTest: true }));
+
+    const result = await fulfilOrder('wilde_ref', paid());
+
+    expect(result).toMatchObject({ status: 'completed' });
+    expect(db.sets).toHaveLength(0);
+    expect(db.added).toHaveLength(0);
+  });
+});

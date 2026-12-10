@@ -13,6 +13,9 @@ import {
 } from '@/services/premium/premium';
 import * as paystack from '@/services/payment/paystack.service';
 import * as flutterwave from '@/services/payment/flutterwave.service';
+import {
+  assertCanUseTestPayments, canUseTestPayments, testTransaction,
+} from '@/services/payment/test.service';
 import { fulfilOrder } from '@/services/payment/fulfilment.service';
 import { sendSuccess } from '@/utils/response';
 
@@ -22,7 +25,10 @@ const callbackUrl = () => {
   return url;
 };
 
-const verifyWithProvider = (provider: PaymentProvider, reference: string) =>
+/** The providers that take real money, and so send webhooks. */
+type LiveProvider = Exclude<PaymentProvider, 'test'>;
+
+const verifyWithProvider = (provider: LiveProvider, reference: string) =>
   provider === 'flutterwave'
     ? flutterwave.verifyTransaction(reference)
     : paystack.verifyTransaction(reference);
@@ -36,8 +42,11 @@ const verifyWithProvider = (provider: PaymentProvider, reference: string) =>
  */
 export const initiatePayment = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { kind, targetId, provider, plan } = req.body as InitiatePaymentInput;
+    const { kind, targetId, provider, plan, testOutcome } = req.body as InitiatePaymentInput;
     const buyerId = req.uid!;
+    const isTest = provider === 'test';
+    // Before anything is written.
+    if (isTest) assertCanUseTestPayments(buyerId);
 
     // From the verified token, never from the request body.
     const authUser = await adminAuth().getUser(buyerId);
@@ -57,10 +66,12 @@ export const initiatePayment = async (req: AuthRequest, res: Response, next: Nex
       plan:        purchase.plan ?? null,
       amount:      purchase.amount,
       currency:    purchase.currency,
-      description: purchase.description,
+      description: isTest ? `Test: ${purchase.description}` : purchase.description,
       status:      'pending',
       provider,
       paymentRef:  reference,
+      // Keeps pretend money out of seller earnings and reporting.
+      ...(isTest && { isTest: true, testOutcome: testOutcome ?? 'success' }),
       createdAt:   admin.firestore.FieldValue.serverTimestamp(),
       updatedAt:   admin.firestore.FieldValue.serverTimestamp(),
     });
@@ -73,13 +84,18 @@ export const initiatePayment = async (req: AuthRequest, res: Response, next: Nex
       amount: purchase.amount,
       currency: purchase.currency,
       status: 'pending',
+      ...(isTest && { isTest: true }),
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
     const metadata = { orderId: orderRef.id, buyerId, kind: purchase.kind };
 
-    const paymentUrl = provider === 'flutterwave'
+    // A test payment has no provider page to visit, so the buyer goes straight
+    // to the app's own result screen.
+    const paymentUrl = isTest
+      ? `/app/payment/callback?reference=${reference}`
+      : provider === 'flutterwave'
       ? (await flutterwave.createPaymentLink({
           reference,
           amount: purchase.amount,
@@ -108,11 +124,12 @@ export const initiatePayment = async (req: AuthRequest, res: Response, next: Nex
  * either. Answers everyone, Premium or not: the app needs the limits to apply
  * them, and members need the prices to renew.
  */
-export const getPremiumPricing = async (_req: AuthRequest, res: Response, next: NextFunction) => {
+export const getPremiumPricing = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     sendSuccess(res, {
       currency: 'NGN',
       plans: premiumPlans(),
+      testPayments: canUseTestPayments(req.uid),
       limits: {
         enabled: premiumLimitsEnabled(),
         freeWordsPerWork: FREE_WORDS_PER_WORK,
@@ -143,7 +160,13 @@ export const verifyPayment = async (req: AuthRequest, res: Response, next: NextF
     // settle somebody else's order.
     if (order.buyerId !== req.uid) throw new AppError('Not your payment', 403);
 
-    const tx = await verifyWithProvider((order.provider as PaymentProvider) ?? 'paystack', ref);
+    let tx;
+    if (order.provider === 'test') {
+      assertCanUseTestPayments(req.uid);
+      tx = testTransaction(order as Parameters<typeof testTransaction>[0]);
+    } else {
+      tx = await verifyWithProvider((order.provider as LiveProvider) ?? 'paystack', ref);
+    }
     const result = await fulfilOrder(ref, tx);
 
     sendSuccess(res, {
@@ -151,6 +174,7 @@ export const verifyPayment = async (req: AuthRequest, res: Response, next: NextF
       orderId: result?.orderId ?? snap.docs[0].id,
       kind:    result?.kind,
       workId:  result?.workId ?? null,
+      isTest:  order.isTest === true,
     });
   } catch (err) { next(err); }
 };
@@ -164,7 +188,7 @@ export const verifyPayment = async (req: AuthRequest, res: Response, next: NextF
  * and gated on the signature instead. `req.body` is a raw Buffer here — see the
  * parser mounted ahead of `express.json()` in `app.ts`.
  */
-const handleWebhook = (provider: PaymentProvider) =>
+const handleWebhook = (provider: LiveProvider) =>
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const raw = req.body as Buffer;
