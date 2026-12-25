@@ -137,6 +137,52 @@ export const setUserRole = async (req: AuthRequest, res: Response, next: NextFun
   } catch (err) { next(err); }
 };
 
+/**
+ * Which of these Users documents have no sign-in account behind them.
+ *
+ * The panel's table reads Firestore, so it cannot tell that a row's account
+ * has been deleted — the row looks entirely normal until someone tries to act
+ * on it and gets a 404. This lets the table mark those rows up front.
+ *
+ * It takes the ids of the page on screen rather than scanning the directory:
+ * `getUsers` resolves up to 100 identifiers in one call, which is one round
+ * trip per page instead of a full listing per render.
+ */
+export const usersAuthStatus = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { uids } = req.body as { uids?: unknown };
+
+    if (!Array.isArray(uids)) throw new AppError('Send { uids: string[] }', 400, 'BAD_REQUEST');
+
+    // Drop anything that cannot be a uid before it reaches the SDK, which
+    // rejects the whole batch for one malformed entry.
+    const clean = uids.filter(
+      (u): u is string => typeof u === 'string' && u.length > 0 && u.length <= 128,
+    );
+    if (clean.length === 0) return sendSuccess(res, { missing: [], checked: 0 });
+    if (clean.length > MAX_UID_BATCH) {
+      throw new AppError(
+        `At most ${MAX_UID_BATCH} ids per request, got ${clean.length}`, 400, 'TOO_MANY',
+      );
+    }
+
+    const result = await adminAuth().getUsers(clean.map((uid) => ({ uid })));
+
+    /**
+     * `notFound` echoes back the identifiers that matched nothing, in the form
+     * they were sent — so this is the set of rows the panel should flag.
+     */
+    const missing = result.notFound
+      .map((id) => ('uid' in id ? id.uid : undefined))
+      .filter((uid): uid is string => Boolean(uid));
+
+    return sendSuccess(res, { missing, checked: clean.length });
+  } catch (err) { return next(err); }
+};
+
+/** `getUsers` accepts at most 100 identifiers per call. */
+const MAX_UID_BATCH = 100;
+
 /** The current staff role of one account, read from the signed claim. */
 export const getUserRole = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
