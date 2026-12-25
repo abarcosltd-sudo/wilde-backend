@@ -3,8 +3,18 @@ import { adminAuth, isFirebaseReady } from '@/config/firebase';
 import { logger } from '@/config/logger';
 import { AppError } from './errorHandler';
 
+export type StaffRole = 'superadmin' | 'admin' | 'moderator' | 'analyst';
+
 export interface AuthRequest extends Request {
   uid?: string;
+  /**
+   * The caller's staff role, taken from the signed custom claim on their token
+   * — never from the `role` field on their Users document. That field is
+   * writable by the user it describes, so trusting it would let anyone promote
+   * themselves. `firestore.rules` draws the same distinction, for the same
+   * reason.
+   */
+  role?: StaffRole;
 }
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -23,12 +33,34 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   try {
     const decoded = await adminAuth().verifyIdToken(token);
     req.uid = decoded.uid;
+    req.role = STAFF_ROLES.includes(decoded.role) ? (decoded.role as StaffRole) : undefined;
     next();
   } catch (err) {
     logger.debug(`Token verification failed: ${(err as Error).message}`);
     next(new AppError('Invalid token', 401));
   }
 };
+
+const STAFF_ROLES: string[] = ['superadmin', 'admin', 'moderator', 'analyst'];
+
+/**
+ * Gate a route on the caller's staff role. Use after `requireAuth`.
+ *
+ * A claim set a moment ago is not in a token the client is already holding —
+ * ID tokens are good for an hour. The client has to call `getIdToken(true)`
+ * after a role change for the new claim to take effect, which is why
+ * `setUserRole` tells the caller so in its response.
+ */
+export const requireRole = (...allowed: StaffRole[]) =>
+  (req: AuthRequest, _res: Response, next: NextFunction) => {
+    if (!req.role) return next(new AppError('Staff access required', 403, 'NOT_STAFF'));
+    if (!allowed.includes(req.role)) {
+      return next(new AppError(
+        `This action needs one of: ${allowed.join(', ')}`, 403, 'INSUFFICIENT_ROLE',
+      ));
+    }
+    next();
+  };
 
 export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextFunction) => {
   if (!isFirebaseReady()) return next();
