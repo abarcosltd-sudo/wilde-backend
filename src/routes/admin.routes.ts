@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { setUserRole, getUserRole } from '@/controllers/admin.controller';
+import { setUserRole, getUserRole, usersAuthStatus } from '@/controllers/admin.controller';
 import { requireAuth, requireRole } from '@/middleware/authMiddleware';
 
 /**
@@ -23,5 +23,17 @@ const router = Router();
  */
 router.get('/users/:uid/role',  requireAuth, requireRole('superadmin'), getUserRole);
 router.post('/users/:uid/role', requireAuth, requireRole('superadmin'), setUserRole);
+
+/**
+ * Open to every staff role, because all four hold `users.read` and this only
+ * reports whether an account exists — no profile data, no claims. POST rather
+ * than GET so a page of ids travels in the body instead of a query string.
+ */
+router.post(
+  '/users/auth-status',
+  requireAuth,
+  requireRole('superadmin', 'admin', 'moderator', 'analyst'),
+  usersAuthStatus,
+);
 
 export default router;
