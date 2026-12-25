@@ -44,8 +44,44 @@ export const setUserRole = async (req: AuthRequest, res: Response, next: NextFun
       );
     }
 
-    const user = await adminAuth().getUser(uid).catch(() => null);
-    if (!user) throw new AppError('No account with that id', 404);
+    /**
+     * Narrow, not `.catch(() => null)`.
+     *
+     * Swallowing every failure here reported "No account with that id" for a
+     * permissions problem, an Auth outage or a malformed id alike — sending
+     * whoever read it hunting a data problem that may not exist. Only a
+     * genuine `user-not-found` means what that message says.
+     */
+    let user;
+    try {
+      user = await adminAuth().getUser(uid);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+
+      /**
+       * A Users document can outlive its account: delete the account in the
+       * Auth console and the Firestore document stays, so the panel keeps
+       * listing a row with no sign-in behind it. A role is a custom claim on
+       * an account, so there is nothing here to attach one to — but say which
+       * of the two is missing, because the row on screen makes it look like
+       * the account plainly exists.
+       */
+      if (code === 'auth/user-not-found') {
+        throw new AppError(
+          'That row has no sign-in account. Its Users record outlived the account it '
+          + 'described — deleted and re-registered, most often — and a role is a claim on '
+          + 'an account, so there is nothing to grant it to. Remove the stale row, or have '
+          + 'them sign in again to get a fresh one.',
+          404, 'NO_AUTH_ACCOUNT',
+        );
+      }
+      if (code === 'auth/invalid-uid') {
+        throw new AppError('That is not a valid account id.', 400, 'INVALID_UID');
+      }
+      // Anything else is a real fault. Let it surface as a 500 and be logged,
+      // rather than be dressed up as a missing user.
+      throw err;
+    }
 
     /**
      * `setCustomUserClaims` REPLACES the whole claims object — it does not
@@ -104,8 +140,23 @@ export const setUserRole = async (req: AuthRequest, res: Response, next: NextFun
 /** The current staff role of one account, read from the signed claim. */
 export const getUserRole = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const user = await adminAuth().getUser(req.params.uid).catch(() => null);
-    if (!user) throw new AppError('No account with that id', 404);
+    /**
+     * A read, so a missing account is worth reporting rather than hiding — but
+     * it still must not stand in for every other failure. Same reasoning as
+     * `setUserRole` above.
+     */
+    let user;
+    try {
+      user = await adminAuth().getUser(req.params.uid);
+    } catch (err) {
+      if ((err as { code?: string }).code === 'auth/user-not-found') {
+        throw new AppError(
+          'That row has no sign-in account — its Users record outlived the account.',
+          404, 'NO_AUTH_ACCOUNT',
+        );
+      }
+      throw err;
+    }
     const profile = await getDoc(Collections.USERS, req.params.uid);
     sendSuccess(res, {
       uid: req.params.uid,
